@@ -4,7 +4,6 @@ Moonshine音声認識モデルモジュール
 
 import logging
 import os
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -14,12 +13,13 @@ import numpy as np
 
 MOONSHINE_IMPORT_ERROR = None
 try:
-    from moonshine_voice import ModelArch, Transcriber
+    from moonshine_voice import ModelArch, Transcriber, get_model_for_language
 
     MOONSHINE_AVAILABLE = True
 except Exception as e:
     Transcriber = None
     ModelArch = None
+    get_model_for_language = None
     MOONSHINE_AVAILABLE = False
     MOONSHINE_IMPORT_ERROR = e
 
@@ -78,43 +78,52 @@ class MoonshineModel:
             return env_path, int(env_arch)
 
         self.logger.info("model_path/model_arch未設定のため、Moonshineモデルを自動取得します")
-        return self._download_model_with_cli()
+        return self._download_model_with_library()
 
-    def _download_model_with_cli(self) -> tuple[str, int]:
-        cache_dir = Path(self.config.cache_dir)
+    def _has_non_ascii(self, value: str) -> bool:
+        try:
+            value.encode("ascii")
+            return False
+        except UnicodeEncodeError:
+            return True
+
+    def _effective_cache_dir(self) -> Path:
+        configured = Path(self.config.cache_dir).expanduser()
+        if sys.platform.startswith("win"):
+            configured_str = str(configured.resolve() if configured.exists() else configured)
+            if self._has_non_ascii(configured_str):
+                local_app_data = os.environ.get("LOCALAPPDATA")
+                if local_app_data:
+                    fallback = Path(local_app_data) / "MenZ-Moonshine" / "models"
+                else:
+                    fallback = Path("C:/MenZ-Moonshine/models")
+                self.logger.warning(
+                    "Windowsで非ASCIIパスのため、モデルキャッシュ先を変更します: %s",
+                    fallback,
+                )
+                return fallback
+        return configured
+
+    def _download_model_with_library(self) -> tuple[str, int]:
+        cache_dir = self._effective_cache_dir()
         cache_dir.mkdir(parents=True, exist_ok=True)
-
-        env = os.environ.copy()
-        env["MOONSHINE_VOICE_CACHE"] = str(cache_dir.resolve())
+        os.environ["MOONSHINE_VOICE_CACHE"] = str(cache_dir.resolve())
 
         language = self.config.language
-        cmd = [
-            sys.executable,
-            "-m",
-            "moonshine_voice.download",
-            "--language",
+        self.logger.info(
+            "モデル取得: get_model_for_language(language=%s, cache=%s)",
             language,
-        ]
-        self.logger.info(f"モデルダウンロードコマンドを実行: {' '.join(cmd)}")
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=True)
-        stdout = proc.stdout or ""
-        stderr = proc.stderr or ""
-        output = f"{stdout}\n{stderr}"
-
-        model_path = None
-        model_arch = None
-        for line in output.splitlines():
-            line = line.strip()
-            if line.startswith("Downloaded model path:"):
-                model_path = line.split(":", 1)[1].strip()
-            elif line.startswith("Model arch:"):
-                model_arch = int(line.split(":", 1)[1].strip())
-
+            cache_dir,
+        )
+        model_path, model_arch = get_model_for_language(wanted_language=language)
         if not model_path or model_arch is None:
             raise RuntimeError(
                 "Moonshineモデル情報の取得に失敗しました。"
                 "config.ini の [model] に model_path と model_arch を指定してください。"
             )
+        model_path = str(Path(model_path))
+        if not Path(model_path).exists():
+            raise RuntimeError(f"取得したモデルパスが存在しません: {model_path}")
         return model_path, model_arch
 
     def _extract_text_from_result(self, result: Any) -> str:
