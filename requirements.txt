@@ -1,0 +1,11 @@
+# MenZ-Moonshine 依存関係
+
+numpy>=1.24.0
+# moonshine-voice は Python 3.10+ が必要
+moonshine-voice
+websockets>=12.0
+sounddevice>=0.4.6
+soundfile>=0.12.0
+librosa>=0.10.0
+silero-vad>=4.0.0
+tqdm>=4.65.0
